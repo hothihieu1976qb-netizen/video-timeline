@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "video-timeline",
+  "version": "0.2.0",
+  "description": "Review pre-exported video timelines, A/B frames and OCR against their source timecodes.",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "视频时间轴",
+        "shortDescription": "按原片时间戳审阅分镜与单帧",
+        "longDescription": "读取已导出的分镜、原分辨率 PNG、A/B 对照和时间戳 OCR。",
+        "developerName": "Video Timeline contributors",
+        "category": "Productivity",
+        "capabilities": ["Read"]
+      }
+    }
+  }
+}

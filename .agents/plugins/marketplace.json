@@ -1,0 +1,20 @@
+{
+  "name": "video-timeline-local",
+  "interface": {
+    "displayName": "Video Timeline"
+  },
+  "plugins": [
+    {
+      "name": "video-timeline",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,195 @@
+{
+  "frames": [
+    {
+      "frame": 1,
+      "ocr_text": "镜头测试 01\r\n\r\nSCREEN 01",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "first"
+      ],
+      "sheet": {
+        "column": 1,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 1
+      },
+      "shot": 1,
+      "source_pts": 0,
+      "source_time_base": "1/12288",
+      "time_us": 0,
+      "timecode": "00:00:00.000000"
+    },
+    {
+      "frame": 24,
+      "ocr_text": "镜头测试 01\r\n\r\nSCREEN 01",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "last"
+      ],
+      "sheet": {
+        "column": 2,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 1
+      },
+      "shot": 1,
+      "source_pts": 11776,
+      "source_time_base": "1/12288",
+      "time_us": 958333,
+      "timecode": "00:00:00.958333"
+    },
+    {
+      "frame": 25,
+      "ocr_text": "镜头测试 02\r\n\r\nSCREEN 02",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "first"
+      ],
+      "sheet": {
+        "column": 3,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 1
+      },
+      "shot": 2,
+      "source_pts": 12288,
+      "source_time_base": "1/12288",
+      "time_us": 1000000,
+      "timecode": "00:00:01.000000"
+    },
+    {
+      "frame": 48,
+      "ocr_text": "镜头测试 02\r\n\r\nSCREEN 02",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "last"
+      ],
+      "sheet": {
+        "column": 4,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 1
+      },
+      "shot": 2,
+      "source_pts": 24064,
+      "source_time_base": "1/12288",
+      "time_us": 1958333,
+      "timecode": "00:00:01.958333"
+    },
+    {
+      "frame": 49,
+      "ocr_text": "镜头测试 03\r\n\r\nSCREEN 03",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "first"
+      ],
+      "sheet": {
+        "column": 1,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 2
+      },
+      "shot": 3,
+      "source_pts": 24576,
+      "source_time_base": "1/12288",
+      "time_us": 2000000,
+      "timecode": "00:00:02.000000"
+    },
+    {
+      "frame": 72,
+      "ocr_text": "镜头测试 03\r\n\r\nSCREEN 03",
+      "resolution": [
+        944,
+        528
+      ],
+      "roles": [
+        "last"
+      ],
+      "sheet": {
+        "column": 2,
+        "path": "sheets/sheet_0001.jpg",
+        "row": 2
+      },
+      "shot": 3,
+      "source_pts": 36352,
+      "source_time_base": "1/12288",
+      "time_us": 2958333,
+      "timecode": "00:00:02.958333"
+    }
+  ],
+  "schema_version": 1,
+  "selection": {
+    "frame_count": 6,
+    "mode": "shots",
+    "ocr_languages": "chi_sim+eng",
+    "requested_end_us": null,
+    "requested_start_us": 0,
+    "sample_interval_us": 2000000
+  },
+  "sheets": [
+    "sheets/sheet_0001.jpg"
+  ],
+  "shots": [
+    {
+      "end_boundary": "cut",
+      "end_timecode": "00:00:01.000000",
+      "end_us": 1000000,
+      "first_frame": 1,
+      "frames": [
+        1,
+        24
+      ],
+      "last_frame": 24,
+      "shot": 1,
+      "start_boundary": "video_start",
+      "start_timecode": "00:00:00.000000",
+      "start_us": 0
+    },
+    {
+      "end_boundary": "cut",
+      "end_timecode": "00:00:02.000000",
+      "end_us": 2000000,
+      "first_frame": 25,
+      "frames": [
+        25,
+        48
+      ],
+      "last_frame": 48,
+      "shot": 2,
+      "start_boundary": "cut",
+      "start_timecode": "00:00:01.000000",
+      "start_us": 1000000
+    },
+    {
+      "end_boundary": "video_end",
+      "end_timecode": "00:00:03.000000",
+      "end_us": 3000000,
+      "first_frame": 49,
+      "frames": [
+        49,
+        72
+      ],
+      "last_frame": 72,
+      "shot": 3,
+      "start_boundary": "cut",
+      "start_timecode": "00:00:02.000000",
+      "start_us": 2000000
+    }
+  ],
+  "source": {
+    "container_time_origin_us": 0,
+    "estimated_video_end_us": 3000000,
+    "filename": "demo.mp4",
+    "video_stream_index": 0
+  }
+}
