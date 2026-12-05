@@ -5,6 +5,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 
+#[cfg(windows)]
+mod recorder;
 mod workbench;
 use std::{
     path::PathBuf,
@@ -31,15 +33,25 @@ fn view(preview: &Preview) -> View {
 
 enum Job {
     Open(usize, Media),
+    #[cfg(windows)]
+    OpenRecording(Media, Option<Options>, Option<String>),
+    #[cfg(windows)]
+    RecordingSaveFailed(crate::recording::Draft, Option<Options>, String),
     Analysis(Analysis),
     CutPair(View, View, i64),
-    Export(PathBuf, Option<Arc<Analysis>>),
+    Timeline(Timeline, Option<Arc<Analysis>>, bool),
+    Comparison(PathBuf),
     Ocr(String, i64),
 }
 enum Message {
     Done(Result<Job>),
     PlaybackDone(u64),
     Status(String),
+}
+
+struct Timeline {
+    path: PathBuf,
+    recipe: export::Recipe,
 }
 
 type VisualResult = Result<Box<[Option<View>; 2]>>;
@@ -92,7 +104,10 @@ pub struct App {
     ocr_text: String,
     export_dir: Option<PathBuf>,
     latest: Option<PathBuf>,
+    timeline: Option<Timeline>,
     note: String,
+    #[cfg(windows)]
+    recorder: recorder::Panel,
 }
 
 impl App {
@@ -166,7 +181,10 @@ impl App {
             ocr_text: String::new(),
             export_dir: None,
             latest: None,
+            timeline: None,
             note: String::new(),
+            #[cfg(windows)]
+            recorder: recorder::Panel::default(),
         }
     }
 
@@ -362,19 +380,26 @@ impl App {
                     self.busy = false;
                     match result {
                         Ok(Job::Open(i, source)) => {
-                            self.media[i] = Some(source);
-                            self.cut_view = false;
-                            if i == 0 {
-                                self.analysis = None;
-                                self.selected_cut = None;
-                                self.export_dir = None;
-                                self.latest = None;
-                                self.ocr_text.clear();
-                            } else {
-                                self.compare = true;
-                            }
+                            self.apply_open(i, source);
                             self.report("视频已打开", false);
-                            self.seek(if i == 0 { 0 } else { self.position() });
+                        }
+                        #[cfg(windows)]
+                        Ok(Job::OpenRecording(source, options, notice)) => {
+                            self.compare = false;
+                            self.inspector = InspectorPage::Export;
+                            self.apply_open(0, source.clone());
+                            self.start_text = "0".into();
+                            self.end_text.clear();
+                            self.report(notice.unwrap_or_else(|| "录屏已保存并打开".into()), false);
+                            if let Some(options) = options {
+                                self.ocr_enabled = options.ocr.is_some();
+                                self.options = options.clone();
+                                self.start_export(source, options, false);
+                            }
+                        }
+                        #[cfg(windows)]
+                        Ok(Job::RecordingSaveFailed(draft, options, error)) => {
+                            self.recorder.save_failed(draft, options, error);
                         }
                         Ok(Job::Analysis(analysis)) => {
                             self.report(
@@ -391,10 +416,22 @@ impl App {
                             self.set_view(1, Some(after));
                             self.report("正在对照相邻镜头首尾帧", false);
                         }
-                        Ok(Job::Export(path, analysis)) => {
+                        Ok(Job::Timeline(timeline, analysis, open_existing)) => {
                             if let Some(analysis) = analysis {
                                 self.analysis = Some(analysis);
                             }
+                            let path = timeline.path.clone();
+                            self.report(
+                                format!("时间轴已保存 · {}", media::file_name(&path)),
+                                false,
+                            );
+                            if open_existing && let Err(error) = open::that(&path) {
+                                self.report(format!("时间轴已保存，无法打开目录：{error}"), true);
+                            }
+                            self.latest = Some(path);
+                            self.timeline = Some(timeline);
+                        }
+                        Ok(Job::Comparison(path)) => {
                             self.report(format!("已导出 {}", media::file_name(&path)), false);
                             self.latest = Some(path);
                         }
@@ -427,6 +464,23 @@ impl App {
                 }
             }
         }
+    }
+
+    fn apply_open(&mut self, index: usize, source: Media) {
+        self.media[index] = Some(source);
+        self.cut_view = false;
+        if index == 0 {
+            self.analysis = None;
+            self.selected_cut = None;
+            self.export_dir = None;
+            self.latest = None;
+            self.timeline = None;
+            self.ocr_text.clear();
+            self.set_view(0, None);
+        } else {
+            self.compare = true;
+        }
+        self.seek(if index == 0 { 0 } else { self.position() });
     }
 
     fn detect_cuts(&mut self) {
@@ -478,6 +532,7 @@ impl App {
         } else {
             None
         };
+        analysis.automatic_threshold = None;
         self.report("切点已更新，导出会使用这份切点", false);
     }
 
@@ -521,53 +576,96 @@ impl App {
             .unwrap_or_else(|| source.path.parent().unwrap().to_owned())
     }
 
+    fn timeline_options(&self, capture: bool) -> Result<Options> {
+        let mut options = self.options.clone();
+        options.ocr = self.ocr_enabled.then(|| self.lang.clone());
+        if capture {
+            options.mode = Mode::Single;
+            options.pngs = true;
+            options.sheets = false;
+            options.start = self.position();
+            options.end = None;
+        } else {
+            options.start = media::parse_time(&self.start_text)?;
+            options.end = None;
+            if options.mode != Mode::Single && !self.end_text.trim().is_empty() {
+                options.end = Some(media::parse_time(&self.end_text)?);
+            }
+        }
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn saved_timeline(&self) -> Option<&Timeline> {
+        let source = self.media[0].as_ref()?;
+        let timeline = self.timeline.as_ref()?;
+        let options = self.timeline_options(false).ok()?;
+        let recipe = export::Recipe::new(&options, self.analysis.as_deref());
+        (timeline.path.parent() == Some(self.output_parent(source).as_path())
+            && timeline.recipe == recipe)
+            .then_some(timeline)
+    }
+
     fn export_video(&mut self, capture: bool) {
         let Some(source) = self.media[0].clone() else {
             return;
         };
-        let mut options = self.options.clone();
-        options.ocr = self.ocr_enabled.then(|| self.lang.clone());
-        let times = if capture {
-            options.mode = Mode::Single;
-            options.pngs = true;
-            options.sheets = false;
-            Ok((self.position(), None))
-        } else {
-            media::parse_time(&self.start_text).and_then(|start| {
-                if options.mode == Mode::Single || self.end_text.trim().is_empty() {
-                    Ok((start, None))
-                } else {
-                    Ok((start, Some(media::parse_time(&self.end_text)?)))
-                }
-            })
-        };
-        match times {
-            Ok((start, end)) => {
-                options.start = start;
-                options.end = end;
-            }
-            Err(error) => {
-                self.report(error.to_string(), true);
-                return;
-            }
+        match self.timeline_options(capture) {
+            Ok(options) => self.start_export(source, options, true),
+            Err(error) => self.report(error.to_string(), true),
         }
-        let output = export::unique_output(&source, &self.output_parent(&source), "时间轴");
+    }
+
+    fn start_export(&mut self, source: Media, options: Options, open_existing: bool) {
+        let parent = self.output_parent(&source);
         let analysis = self.analysis.clone();
-        self.job("正在导出", move |tx, cancel, ctx| {
-            let status = |status| {
-                let _ = tx.send(Message::Status(status));
-                ctx.request_repaint();
-            };
-            let analysis = if let Some(analysis) = analysis {
-                analysis
-            } else {
-                Arc::new(export::scan(&source, options.threshold, &cancel, |time| {
-                    status(format!("正在建立原片帧索引 · {}", media::timestamp(time)));
-                })?)
-            };
-            export::export(&source, &output, &options, Some(&analysis), &cancel, status)?;
-            Ok(Job::Export(output, Some(analysis)))
-        });
+        self.job(
+            "正在检查已保存的时间轴",
+            move |tx, cancel, ctx| {
+                let status = |status| {
+                    let _ = tx.send(Message::Status(status));
+                    ctx.request_repaint();
+                };
+                let recipe = export::Recipe::new(&options, analysis.as_deref());
+                if let Some(path) =
+                    export::existing_output(&source, &parent, &recipe, analysis.as_deref())
+                {
+                    return Ok(Job::Timeline(
+                        Timeline { path, recipe },
+                        analysis,
+                        open_existing,
+                    ));
+                }
+                let scan_needed = analysis.is_none();
+                let analysis = if let Some(analysis) = analysis {
+                    analysis
+                } else {
+                    Arc::new(export::scan(&source, options.threshold, &cancel, |time| {
+                        status(format!("正在建立原片帧索引 · {}", media::timestamp(time)));
+                    })?)
+                };
+                if scan_needed
+                    && let Some(path) =
+                        export::existing_output(&source, &parent, &recipe, Some(&analysis))
+                {
+                    return Ok(Job::Timeline(
+                        Timeline { path, recipe },
+                        Some(analysis),
+                        open_existing,
+                    ));
+                }
+                let output = export::unique_output(&source, &parent, "时间轴");
+                export::export(&source, &output, &options, Some(&analysis), &cancel, status)?;
+                Ok(Job::Timeline(
+                    Timeline {
+                        path: output,
+                        recipe,
+                    },
+                    Some(analysis),
+                    false,
+                ))
+            },
+        );
     }
 
     fn export_pair(&mut self) {
@@ -586,17 +684,14 @@ impl App {
             self.ocr_enabled.then(|| self.lang.clone()),
         );
         self.job("正在保存 A/B 对照", move |_, _, _| {
-            Ok(Job::Export(
-                export::comparison(
-                    (&a, &left.frame),
-                    (&b, &right.frame),
-                    offset,
-                    &parent,
-                    &note,
-                    lang.as_deref(),
-                )?,
-                None,
-            ))
+            Ok(Job::Comparison(export::comparison(
+                (&a, &left.frame),
+                (&b, &right.frame),
+                offset,
+                &parent,
+                &note,
+                lang.as_deref(),
+            )?))
         });
     }
 
@@ -635,17 +730,29 @@ impl eframe::App for App {
             }
         }
         self.poll();
-        if self.busy && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.job_cancel.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        self.poll_recording(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            #[cfg(windows)]
+            if self.recorder.prevent_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            if self.busy {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.job_cancel.store(true, Ordering::Relaxed);
+            }
         }
         let dropped =
             ctx.input(|input| input.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        #[cfg(windows)]
+        let dropped = dropped.filter(|_| !self.recorder.open);
         if let Some(path) = dropped {
             let index = usize::from(self.compare && self.media[0].is_some());
             self.load(index, path);
         }
         self.render_workbench(ctx);
+        #[cfg(windows)]
+        self.recording_window(ctx);
     }
 }
 

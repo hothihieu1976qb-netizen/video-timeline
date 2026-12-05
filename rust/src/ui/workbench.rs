@@ -73,7 +73,7 @@ pub(super) fn install_theme(ctx: &egui::Context) {
     });
 }
 
-fn primary(label: &str) -> Button<'_> {
+pub(super) fn primary(label: &str) -> Button<'_> {
     Button::new(RichText::new(label).color(WELL).strong())
         .fill(BLUE)
         .min_size(Vec2::new(88.0, 33.0))
@@ -218,6 +218,8 @@ impl App {
                 self.seek(self.position());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                #[cfg(windows)]
+                self.recording_button(ui);
                 if self.compare {
                     let open_b = if self.media[0].is_some() && self.media[1].is_none() {
                         primary("打开 B")
@@ -290,6 +292,10 @@ impl App {
     }
 
     fn playback_keys(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.recorder.open {
+            return;
+        }
         if ctx.wants_keyboard_input()
             || self.media[0].is_none()
             || self.visual_pending
@@ -868,10 +874,16 @@ impl App {
         ui.separator();
         self.output_picker(ui);
         ui.add_space(4.0);
+        let label = if let Some(timeline) = self.saved_timeline() {
+            ui.small(format!("已保存 · {}", media::file_name(&timeline.path)));
+            "打开已生成的时间轴"
+        } else {
+            "生成时间轴"
+        };
         if ui
             .add_enabled(
                 self.media[0].is_some() && !self.busy,
-                primary("生成时间轴").min_size(Vec2::new(ui.available_width(), 36.0)),
+                primary(label).min_size(Vec2::new(ui.available_width(), 36.0)),
             )
             .clicked()
         {

@@ -8,11 +8,15 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod reuse;
+pub use reuse::{Recipe, existing_output};
+
 #[derive(Clone)]
 pub struct Analysis {
     pub frames: Vec<Stamp>,
     pub cuts: Vec<usize>,
     pub end: i64,
+    pub automatic_threshold: Option<f64>,
 }
 
 impl Analysis {
@@ -70,10 +74,12 @@ pub fn scan(
         frames,
         cuts,
         end: end.max(last.time + 1),
+        automatic_threshold: Some(threshold),
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     Shots,
     All,
@@ -89,7 +95,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Options {
     pub sheets: bool,
     pub pngs: bool,
@@ -411,6 +417,7 @@ pub fn export(
 ) -> Result<usize> {
     options.validate()?;
     ensure!(!output.exists(), "输出目录已存在");
+    let request = Recipe::new(options, analysis).stamp(media);
     let owned;
     let analysis = if let Some(existing) = analysis {
         existing
@@ -500,6 +507,7 @@ pub fn export(
                    "video_stream_index": media.stream, "estimated_video_end_us": analysis.end},
         "selection": {"mode": options.mode.label(), "frame_count": frame_count, "requested_start_us": options.start,
                       "requested_end_us": options.end, "sample_interval_us": options.interval(), "ocr_languages": options.ocr},
+        "export_request": request,
         "sheets": sheets.pages, "shots": shots, "frames": frames,
     });
     fs::write(
@@ -604,6 +612,7 @@ mod tests {
                 frames,
                 cuts: vec![3, 6],
                 end: 640_000,
+                automatic_threshold: Some(Options::default().threshold),
             },
         )
     }
@@ -636,5 +645,64 @@ mod tests {
         let (frames, shots) = select(&media, &analysis, &options).unwrap();
         assert!(shots.is_empty());
         assert_eq!((frames[0].frame, frames[0].time_us), (5, 400_000));
+    }
+
+    #[test]
+    fn reuses_matching_complete_timeline_and_checks_older_exports() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let parent = directory.path();
+        let (mut media, mut analysis) = fixture();
+        media.path = parent.join("录屏.mp4");
+        fs::write(&media.path, b"source")?;
+        let path = unique_output(&media, parent, "时间轴");
+        fs::create_dir_all(path.join("frames"))?;
+        fs::write(path.join("READ_FOR_CODEX.md"), b"ready")?;
+        let options = Options {
+            sheets: false,
+            ..Options::default()
+        };
+        let recipe = Recipe::new(&options, None);
+        let (mut frames, shots) = select(&media, &analysis, &options)?;
+        for frame in &mut frames {
+            let name = format!("frames/{}.png", frame.frame);
+            fs::write(path.join(&name), b"png")?;
+            frame.image = Some(name);
+        }
+        let mut json = serde_json::json!({
+            "schema_version": 1,
+            "source": {"filename": media::file_name(&media.path), "container_time_origin_us": media.origin,
+                "video_stream_index": media.stream, "estimated_video_end_us": analysis.end},
+            "selection": {"mode": "shots", "frame_count": frames.len(), "requested_start_us": 0,
+                "requested_end_us": null, "sample_interval_us": options.interval(), "ocr_languages": null},
+            "sheets": [], "shots": shots, "frames": frames,
+        });
+        let index = path.join("timeline.json");
+        fs::write(&index, serde_json::to_vec(&json)?)?;
+        assert_eq!(
+            existing_output(&media, parent, &recipe, Some(&analysis)),
+            Some(path.clone())
+        );
+
+        json["export_request"] = recipe.stamp(&media).context("source timestamp missing")?;
+        fs::write(&index, serde_json::to_vec(&json)?)?;
+        assert_eq!(
+            existing_output(&media, parent, &recipe, None),
+            Some(path.clone())
+        );
+        let altered = Recipe::new(
+            &Options {
+                fps: 2.0,
+                ..options.clone()
+            },
+            None,
+        );
+        assert!(existing_output(&media, parent, &altered, None).is_none());
+        analysis.cuts = vec![4];
+        analysis.automatic_threshold = None;
+        let edited = Recipe::new(&options, Some(&analysis));
+        assert!(existing_output(&media, parent, &edited, Some(&analysis)).is_none());
+        fs::remove_file(path.join(frames[0].image.as_ref().unwrap()))?;
+        assert!(existing_output(&media, parent, &recipe, None).is_none());
+        Ok(())
     }
 }

@@ -8,6 +8,7 @@
 
 ## 适合做什么
 
+- **录完直接生成时序。** 在 Windows 选择显示器、窗口或拖框选区，录制完成后自动打开 MP4，按选项生成带时间戳的 PNG、分镜拼图和 OCR。系统声音和麦克风默认关闭。
 - **审查切镜。** 自动检测切点，支持手动增删和移动。并排查看上一镜尾帧和下一镜首帧，检查人物位置、道具和光线。
 - **同步对比 A/B 版本。** 输入两版中同一动作的时刻，用同一条进度条查看。可以导出两张原图、各自的时码和审片备注。
 - **精准取帧。** 拖动时间轴、逐帧微调或输入时刻。按需导出分镜拼图、原分辨率 PNG 或整个选区的逐帧图。
@@ -32,7 +33,7 @@ cargo run --locked --release --manifest-path rust/Cargo.toml -- examples/demo.mp
 
 程序会生成 `READ_FOR_CODEX.md`、`timeline.json` 和你选择的图片，启用 OCR 时还会生成 `OCR.md`。A/B 导出会记录两边的时码和同步偏移。仓库也附带 [Codex 读取技能](plugin/skills/video-timeline/SKILL.md)。
 
-Windows x64 已实测。macOS、Linux 共用源码，实机验证待补。播放器为静音预览。 [使用与构建说明](rust/README.md)
+Windows x64 已实测。录屏使用 Windows 图形捕获，播放器为静音预览。macOS、Linux 共用审片和导出源码，实机验证待补。 [使用与构建说明](rust/README.md)
 
 ## 参与项目
 

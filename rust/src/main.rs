@@ -2,6 +2,8 @@
 
 mod export;
 mod media;
+#[cfg(windows)]
+mod recording;
 mod ui;
 
 use anyhow::{Context, Result, bail};

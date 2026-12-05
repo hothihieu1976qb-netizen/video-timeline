@@ -14,6 +14,7 @@ When you ask *“What changes at this cut?”*, give the agent the two frames an
 | --- | --- |
 | **Review a cut** | Automatic cut markers you can add, move, or delete. Compare the outgoing and incoming frames side by side. |
 | **Compare versions** | A shared A/B playhead, manual sync points, and an export of both source frames, timecodes, and your review note. |
+| **Record and export a timeline** | On Windows, record a display, window, or region. Save the MP4, open it for review, and export the selected PNGs, sheets, and OCR in one flow. |
 | **Capture precise frames** | Scrub, step one frame, or enter a time. Export original-resolution PNGs, contact sheets, or a frame-by-frame range. |
 | **Find text on screen** | Optional local OCR for English, Simplified Chinese, and Traditional Chinese. Text stays attached to the frame that produced it. |
 | **Hand off to an agent** | A Markdown entry point, a JSON timeline, and viewable images. Video processing and OCR run locally without an API key. |
@@ -47,6 +48,8 @@ cargo run --locked --release --manifest-path rust/Cargo.toml -- \
 ```
 
 Windows x64 has been tested. The source also targets macOS and Linux, with native testing on those platforms still pending. The desktop interface is currently in Simplified Chinese, and the review player is silent. See the [build and Windows packaging guide](rust/README.md) for installation details.
+
+For screen recording on Windows, select **录屏** (Record), then choose a display, window, or region. You can record system audio or a microphone. Timeline export can run automatically when the recording finishes. Recording frame rate and export sampling rate are separate settings.
 
 ## Give the export to an agent
 
