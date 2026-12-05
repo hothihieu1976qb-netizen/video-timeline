@@ -466,6 +466,7 @@ pub fn select_inputs(
     frames: &[usize],
     size: Option<(u32, u32)>,
     cancelled: &AtomicBool,
+    progress: impl Fn(usize),
 ) -> Result<()> {
     ensure!(!frames.is_empty(), "选区中没有可导出的画面");
     let mut ranges = Vec::new();
@@ -525,17 +526,37 @@ pub fn select_inputs(
         .stderr(error_log)
         .spawn()
         .context("无法启动 FFmpeg 导出")?;
+    let mut count = 0;
+    let mut last_report = std::time::Instant::now();
     loop {
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             bail!("已取消");
         }
-        if let Some(status) = child.try_wait()? {
+        let finished = child.try_wait()?;
+        if let Some(status) = finished {
             ensure!(
                 status.success(),
                 "FFmpeg 导出失败：{}",
                 std::fs::read_to_string(error_path).unwrap_or_default()
+            );
+        }
+        if finished.is_some() || last_report.elapsed() >= Duration::from_millis(100) {
+            let old_count = count;
+            while count < frames.len() && read_frame_file(folder, count).is_file() {
+                count += 1;
+            }
+            if count > old_count {
+                progress(count);
+            }
+            last_report = std::time::Instant::now();
+        }
+        if finished.is_some() {
+            ensure!(
+                count == frames.len(),
+                "FFmpeg 只提取到 {count} / {} 帧",
+                frames.len()
             );
             break;
         }

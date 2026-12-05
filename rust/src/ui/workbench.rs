@@ -1,6 +1,6 @@
 use super::App;
 use crate::{
-    export::Mode,
+    export::{DEFAULT_SHEET_FRAMES, Mode, Options},
     media::{self, SECOND},
 };
 use eframe::egui::{
@@ -77,6 +77,15 @@ pub(super) fn primary(label: &str) -> Button<'_> {
     Button::new(RichText::new(label).color(WELL).strong())
         .fill(BLUE)
         .min_size(Vec2::new(88.0, 33.0))
+}
+
+pub(super) fn sheet_frames_picker(ui: &mut egui::Ui, options: &mut Options) {
+    if options.sheets {
+        ui.horizontal(|ui| {
+            ui.label("每张拼图帧数");
+            ui.add(egui::DragValue::new(&mut options.sheet_frames).range(1..=DEFAULT_SHEET_FRAMES));
+        });
+    }
 }
 
 fn tab(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> bool {
@@ -252,7 +261,15 @@ impl App {
 
     fn workbench_status(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if self.busy {
+            if let Some(fraction) = self.export_fraction {
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(168.0)
+                        .desired_height(16.0)
+                        .fill(BLUE)
+                        .show_percentage(),
+                );
+            } else if self.busy {
                 ui.spinner();
             }
             if self.busy && ui.small_button("取消").clicked() {
@@ -869,6 +886,7 @@ impl App {
         ui.separator();
         ui.label("输出内容");
         ui.checkbox(&mut self.options.sheets, "带时间戳的分镜拼图");
+        sheet_frames_picker(ui, &mut self.options);
         ui.checkbox(&mut self.options.pngs, "原分辨率 PNG");
         ui.checkbox(&mut self.ocr_enabled, "识别画面文字");
         ui.separator();

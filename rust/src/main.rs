@@ -45,6 +45,7 @@ fn cli(args: &[std::ffi::OsString]) -> Result<()> {
                     "--start" => options.start = media::parse_time(value)?,
                     "--end" => options.end = Some(media::parse_time(value)?),
                     "--fps" => options.fps = value.parse()?,
+                    "--sheet-frames" => options.sheet_frames = value.parse()?,
                     "--threshold" => options.threshold = value.parse()?,
                     "--ocr" => options.ocr = Some(value.into()),
                     _ => bail!("未知参数 {key}"),

@@ -47,6 +47,7 @@ enum Message {
     Done(Result<Job>),
     PlaybackDone(u64),
     Status(String),
+    ExportProgress(export::Progress),
 }
 
 struct Timeline {
@@ -90,6 +91,7 @@ pub struct App {
     busy: bool,
     status: String,
     error: bool,
+    export_fraction: Option<f32>,
     analysis: Option<Arc<Analysis>>,
     selected_cut: Option<usize>,
     options: Options,
@@ -167,6 +169,7 @@ impl App {
             busy: false,
             status: "拖入视频开始".into(),
             error: false,
+            export_fraction: None,
             analysis: None,
             selected_cut: None,
             options: Options::default(),
@@ -201,6 +204,7 @@ impl App {
         + 'static,
     ) {
         self.busy = true;
+        self.export_fraction = None;
         self.report(text, false);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -373,11 +377,16 @@ impl App {
         while let Ok(message) = self.rx.try_recv() {
             match message {
                 Message::Status(text) => self.report(text, false),
+                Message::ExportProgress(progress) => {
+                    self.export_fraction = progress.fraction();
+                    self.report(progress.status(), false);
+                }
                 Message::PlaybackDone(generation) if generation == self.generation => {
                     self.playing = false
                 }
                 Message::Done(result) => {
                     self.busy = false;
+                    self.export_fraction = None;
                     match result {
                         Ok(Job::Open(i, source)) => {
                             self.apply_open(i, source);
@@ -622,8 +631,8 @@ impl App {
         self.job(
             "正在检查已保存的时间轴",
             move |tx, cancel, ctx| {
-                let status = |status| {
-                    let _ = tx.send(Message::Status(status));
+                let progress = |progress| {
+                    let _ = tx.send(Message::ExportProgress(progress));
                     ctx.request_repaint();
                 };
                 let recipe = export::Recipe::new(&options, analysis.as_deref());
@@ -640,8 +649,15 @@ impl App {
                 let analysis = if let Some(analysis) = analysis {
                     analysis
                 } else {
+                    progress(export::Progress::Index {
+                        time: 0,
+                        duration: source.duration,
+                    });
                     Arc::new(export::scan(&source, options.threshold, &cancel, |time| {
-                        status(format!("正在建立原片帧索引 · {}", media::timestamp(time)));
+                        progress(export::Progress::Index {
+                            time,
+                            duration: source.duration,
+                        });
                     })?)
                 };
                 if scan_needed
@@ -655,7 +671,14 @@ impl App {
                     ));
                 }
                 let output = export::unique_output(&source, &parent, "时间轴");
-                export::export(&source, &output, &options, Some(&analysis), &cancel, status)?;
+                export::export(
+                    &source,
+                    &output,
+                    &options,
+                    Some(&analysis),
+                    &cancel,
+                    progress,
+                )?;
                 Ok(Job::Timeline(
                     Timeline {
                         path: output,
@@ -666,6 +689,7 @@ impl App {
                 ))
             },
         );
+        self.export_fraction = Some(0.0);
     }
 
     fn export_pair(&mut self) {

@@ -1,4 +1,7 @@
-use super::{App, Job, workbench::primary};
+use super::{
+    App, Job,
+    workbench::{primary, sheet_frames_picker},
+};
 use crate::{
     export::{Mode, Options},
     media,
@@ -723,6 +726,7 @@ impl App {
                                 ui.checkbox(&mut recorder.output.sheets, "分镜拼图");
                                 ui.checkbox(&mut recorder.ocr, "画面 OCR");
                             });
+                            sheet_frames_picker(ui, &mut recorder.output);
                             ui.horizontal(|ui| {
                                 ui.label("每秒选帧");
                                 ui.add(

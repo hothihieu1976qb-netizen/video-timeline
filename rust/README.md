@@ -27,6 +27,10 @@
 
 播放器为静音预览。分镜检测用画面变化做初筛，闪光、快速运动与渐变转场需要人工复核。OCR 准确率取决于分辨率、文字大小与背景。
 
+勾选分镜拼图后，可设置每张拼图容纳 1 到 16 帧。两帧上下排列，最后一张收录剩余帧。精读录屏小字时，可以选两帧拼图，或者单独输出原分辨率 PNG。
+
+时间轴导出期间，窗口底部显示当前阶段、进度和已处理帧数。保存完成后可从同一位置打开输出目录。
+
 ## 开发与运行
 
 应用用 Rust、egui 和系统图形 API 构建。FFmpeg 7.1 或更新版本提供解码和 PNG 输出。Tesseract 5 与相关语言模型提供本地文字识别。
@@ -47,7 +51,7 @@ Windows 便携打包命令在仓库根目录执行。输入路径分别是含媒
 命令行可以直接在视频上导出。
 
 ```sh
-video-timeline export example.mp4 output --mode shots --fps 2 --format both --ocr chi_sim+eng
+video-timeline export example.mp4 output --mode shots --fps 2 --format both --sheet-frames 2 --ocr chi_sim+eng
 video-timeline compare a.mp4 b.mp4 00:01.400 00:02.100 output-folder
 ```
 

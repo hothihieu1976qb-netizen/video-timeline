@@ -1,4 +1,4 @@
-use super::{Analysis, Media, Options, media, select};
+use super::{Analysis, DEFAULT_SHEET_FRAMES, Media, Options, media, select};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +16,9 @@ pub struct Recipe {
 impl Recipe {
     pub fn new(options: &Options, analysis: Option<&Analysis>) -> Self {
         let mut options = options.clone();
+        if !options.sheets {
+            options.sheet_frames = DEFAULT_SHEET_FRAMES;
+        }
         let mut edited_cuts = None;
         if let Some(analysis) = analysis {
             if let Some(threshold) = analysis.automatic_threshold {
@@ -146,6 +149,9 @@ fn legacy_selection(
         return None;
     }
     let options = &recipe.options;
+    if options.sheets && options.sheet_frames != DEFAULT_SHEET_FRAMES {
+        return None;
+    }
     let (frames, shots) = select(source, analysis, options).ok()?;
     Some(LegacySelection {
         selection: json!({"mode": options.mode.label(), "frame_count": frames.len(), "requested_start_us": options.start,

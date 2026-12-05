@@ -6,10 +6,61 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 mod reuse;
 pub use reuse::{Recipe, existing_output};
+
+pub enum Progress {
+    Index {
+        time: i64,
+        duration: i64,
+    },
+    Decode {
+        done: usize,
+        total: usize,
+    },
+    Write {
+        done: usize,
+        total: usize,
+        ocr: bool,
+    },
+    Finish,
+}
+
+impl Progress {
+    pub fn status(&self) -> String {
+        match *self {
+            Self::Index { time, .. } => format!("正在分析原片 · {}", media::timestamp(time)),
+            Self::Decode { done, total } => format!("正在提取帧 · {done} / {total}"),
+            Self::Write { done, total, ocr } => {
+                let action = if ocr {
+                    "正在生成图片和 OCR"
+                } else {
+                    "正在整理导出文件"
+                };
+                format!("{action} · {done} / {total}")
+            }
+            Self::Finish => "正在保存时间轴".into(),
+        }
+    }
+
+    pub fn fraction(&self) -> Option<f32> {
+        let scale = |value: f32| value.clamp(0.0, 1.0);
+        Some(match *self {
+            Self::Index { time, duration } if duration > 0 => {
+                0.2 * scale(time as f32 / duration as f32)
+            }
+            Self::Index { .. } => return None,
+            Self::Decode { done, total } => 0.2 + 0.45 * scale(done as f32 / total.max(1) as f32),
+            Self::Write { done, total, .. } => {
+                0.65 + 0.33 * scale(done as f32 / total.max(1) as f32)
+            }
+            Self::Finish => 0.99,
+        })
+    }
+}
 
 #[derive(Clone)]
 pub struct Analysis {
@@ -42,6 +93,7 @@ pub fn scan(
     let mut cuts = Vec::new();
     let mut previous: Vec<u8> = Vec::new();
     let mut current = Vec::new();
+    let mut last_report = Instant::now();
     while let Some(stamp) = decoder.read_into(&mut current)? {
         ensure!(!cancelled.load(Ordering::Relaxed), "已取消");
         if let Some(last) = frames.last() {
@@ -55,8 +107,9 @@ pub fn scan(
                 cuts.push(frames.len());
             }
         }
-        if frames.len() % 20 == 0 {
+        if frames.is_empty() || last_report.elapsed() >= Duration::from_millis(100) {
             progress(stamp.time);
+            last_report = Instant::now();
         }
         frames.push(stamp);
         std::mem::swap(&mut previous, &mut current);
@@ -98,6 +151,8 @@ impl Mode {
 #[derive(Clone, PartialEq, Serialize)]
 pub struct Options {
     pub sheets: bool,
+    #[serde(skip_serializing_if = "default_sheet_frames")]
+    pub sheet_frames: u8,
     pub pngs: bool,
     pub mode: Mode,
     pub start: i64,
@@ -106,10 +161,17 @@ pub struct Options {
     pub threshold: f64,
     pub ocr: Option<String>,
 }
+pub const DEFAULT_SHEET_FRAMES: u8 = 16;
+
+fn default_sheet_frames(count: &u8) -> bool {
+    *count == DEFAULT_SHEET_FRAMES
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             sheets: true,
+            sheet_frames: DEFAULT_SHEET_FRAMES,
             pngs: true,
             mode: Mode::Shots,
             start: 0,
@@ -127,6 +189,10 @@ impl Options {
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(self.sheets || self.pngs, "请勾选至少一种输出");
+        ensure!(
+            !self.sheets || (1..=DEFAULT_SHEET_FRAMES).contains(&self.sheet_frames),
+            "每张拼图须为 1 到 16 帧"
+        );
         ensure!(
             self.start >= 0 && self.end.is_none_or(|end| end > self.start),
             "结束时间须晚于开始"
@@ -331,46 +397,119 @@ fn label(image: &mut RgbImage, text: &str, x: u32, y: u32) {
     }
 }
 
+struct SheetLayout {
+    count: usize,
+    columns: usize,
+    cell: (u32, u32),
+    picture: (u32, u32),
+    top_padding: u32,
+    extension: &'static str,
+}
+
+impl SheetLayout {
+    fn new(media: &Media, count: u8) -> Self {
+        if count == DEFAULT_SHEET_FRAMES {
+            return Self {
+                count: usize::from(count),
+                columns: 4,
+                cell: (320, 213),
+                picture: (310, 183),
+                top_padding: 5,
+                extension: "jpg",
+            };
+        }
+        let columns: u8 = match count {
+            1..=2 => 1,
+            3..=4 => 2,
+            5..=9 => 3,
+            _ => 4,
+        };
+        let rows = count.div_ceil(columns);
+        let width = if count == 2 {
+            1536
+        } else {
+            1920 / u32::from(columns)
+        };
+        let picture = media::fitted(media, width, 1920 / u32::from(rows) - 24);
+        Self {
+            count: usize::from(count),
+            columns: usize::from(columns),
+            cell: (picture.0.max(300), picture.1 + 24),
+            picture,
+            top_padding: 0,
+            extension: "png",
+        }
+    }
+
+    fn decode_size(&self, media: &Media) -> (u32, u32) {
+        if self.extension == "jpg" {
+            media::fitted(media, 480, 300)
+        } else {
+            self.picture
+        }
+    }
+}
+
 struct Sheets {
+    layout: SheetLayout,
     pages: Vec<String>,
     page: RgbImage,
     used: usize,
 }
 impl Sheets {
-    const W: u32 = 320;
-    const H: u32 = 213;
-    const PER_PAGE: usize = 16;
-    fn new() -> Self {
+    fn new(layout: SheetLayout) -> Self {
+        let (width, height) = layout.cell;
         Self {
             pages: Vec::new(),
-            page: RgbImage::from_pixel(Self::W * 4, Self::H * 4, Rgb([17, 25, 36])),
+            page: RgbImage::from_pixel(
+                width * layout.columns as u32,
+                height * layout.count.div_ceil(layout.columns) as u32,
+                Rgb([17, 25, 36]),
+            ),
+            layout,
             used: 0,
         }
     }
     fn add(&mut self, root: &Path, frame: &mut Frame, source: &Path) -> Result<()> {
         if self.used == 0 {
-            self.pages
-                .push(format!("sheets/sheet_{:04}.jpg", self.pages.len() + 1));
+            self.pages.push(format!(
+                "sheets/sheet_{:04}.{}",
+                self.pages.len() + 1,
+                self.layout.extension,
+            ));
         }
-        let row = self.used / 4;
-        let col = self.used % 4;
-        let x = col as u32 * Self::W;
-        let y = row as u32 * Self::H;
-        let thumb = image::open(source)?
-            .thumbnail(Self::W - 10, Self::H - 30)
-            .to_rgb8();
+        let (width, height) = self.layout.cell;
+        let row = self.used / self.layout.columns;
+        let col = self.used % self.layout.columns;
+        let x = col as u32 * width;
+        let y = row as u32 * height;
+        let (picture_width, picture_height) = self.layout.picture;
+        let source = image::open(source)?;
+        let thumb = if self.layout.extension == "jpg" {
+            source.thumbnail(picture_width, picture_height).into_rgb8()
+        } else if source.width() > picture_width || source.height() > picture_height {
+            source
+                .resize(
+                    picture_width,
+                    picture_height,
+                    imageops::FilterType::CatmullRom,
+                )
+                .into_rgb8()
+        } else {
+            source.into_rgb8()
+        };
         imageops::replace(
             &mut self.page,
             &thumb,
-            (x + (Self::W - thumb.width()) / 2).into(),
-            (y + 5).into(),
+            (x + (width - thumb.width()) / 2).into(),
+            (y + self.layout.top_padding).into(),
         );
         let heading = frame.shot.map_or(String::new(), |s| format!("S{s:03}  "));
         label(
             &mut self.page,
             &format!("{heading}F{:06}  {}", frame.frame, frame.timecode),
             x + 8,
-            y + Self::H - 18,
+            y + height - 18,
         );
         frame.sheet = Some(SheetCell {
             path: self.pages.last().unwrap().clone(),
@@ -378,7 +517,7 @@ impl Sheets {
             column: col + 1,
         });
         self.used += 1;
-        if self.used == Self::PER_PAGE {
+        if self.used == self.layout.count {
             self.flush(root)?;
         }
         Ok(())
@@ -387,9 +526,15 @@ impl Sheets {
         if self.used == 0 {
             return Ok(());
         }
-        let height = self.used.div_ceil(4) as u32 * Self::H;
-        let cropped = imageops::crop_imm(&self.page, 0, 0, self.page.width(), height).to_image();
-        cropped.save(root.join(self.pages.last().unwrap()))?;
+        let height = self.used.div_ceil(self.layout.columns) as u32 * self.layout.cell.1;
+        let file = root.join(self.pages.last().unwrap());
+        if height == self.page.height() {
+            self.page.save(file)?;
+        } else {
+            imageops::crop_imm(&self.page, 0, 0, self.page.width(), height)
+                .to_image()
+                .save(file)?;
+        }
         self.page.pixels_mut().for_each(|p| *p = Rgb([17, 25, 36]));
         self.used = 0;
         Ok(())
@@ -413,7 +558,7 @@ pub fn export(
     options: &Options,
     analysis: Option<&Analysis>,
     cancelled: &AtomicBool,
-    progress: impl Fn(String),
+    progress: impl Fn(Progress),
 ) -> Result<usize> {
     options.validate()?;
     ensure!(!output.exists(), "输出目录已存在");
@@ -422,9 +567,15 @@ pub fn export(
     let analysis = if let Some(existing) = analysis {
         existing
     } else {
-        progress("正在分析镜头".into());
+        progress(Progress::Index {
+            time: 0,
+            duration: media.duration,
+        });
         owned = scan(media, options.threshold, cancelled, |time| {
-            progress(format!("正在分析 · {}", media::timestamp(time)))
+            progress(Progress::Index {
+                time,
+                duration: media.duration,
+            });
         })?;
         &owned
     };
@@ -444,9 +595,22 @@ pub fn export(
     if options.sheets {
         fs::create_dir(root.join("sheets"))?;
     }
-    progress(format!("正在导出 {} 张源画面", frames.len()));
+    let frame_count = frames.len();
+    let decoded_progress = |done| {
+        progress(Progress::Decode {
+            done,
+            total: frame_count,
+        })
+    };
+    decoded_progress(0);
     let selected = frames.iter().map(|f| f.frame - 1).collect::<Vec<_>>();
-    let size = (!options.pngs && options.ocr.is_none()).then(|| media::fitted(media, 480, 300));
+    let layout = options
+        .sheets
+        .then(|| SheetLayout::new(media, options.sheet_frames));
+    let size = layout
+        .as_ref()
+        .filter(|_| !options.pngs && options.ocr.is_none())
+        .map(|layout| layout.decode_size(media));
     if options.mode == Mode::Single {
         let picture = media::Preview::open(
             media,
@@ -461,6 +625,7 @@ pub fn export(
             .picture()
             .image
             .save(media::read_frame_file(&decoded, 0))?;
+        decoded_progress(1);
     } else {
         media::select_inputs(
             &mut media::ffmpeg_input(media, 0),
@@ -468,19 +633,27 @@ pub fn export(
             &selected,
             size,
             cancelled,
+            decoded_progress,
         )?;
     }
-    let mut sheets = Sheets::new();
+    let mut sheets = layout.map(Sheets::new);
     let mut text_index = String::from("# 画面文字识别\n\n每项对应原片中的一张已导出画面。\n");
-    let frame_count = frames.len();
+    let writing_progress = |done| {
+        progress(Progress::Write {
+            done,
+            total: frame_count,
+            ocr: options.ocr.is_some(),
+        })
+    };
+    writing_progress(0);
+    let mut last_report = Instant::now();
     for (i, frame) in frames.iter_mut().enumerate() {
         ensure!(!cancelled.load(Ordering::Relaxed), "已取消");
         let file = media::read_frame_file(&decoded, i);
-        if options.sheets {
+        if let Some(sheets) = &mut sheets {
             sheets.add(&root, frame, &file)?;
         }
         if let Some(langs) = &options.ocr {
-            progress(format!("正在本地识别画面文字 · {} / {frame_count}", i + 1));
             let text = media::language_args(&file, langs)?;
             if !text.is_empty() {
                 text_index.push_str(&format!(
@@ -499,8 +672,18 @@ pub fn export(
             fs::rename(&file, root.join(&path))?;
             frame.image = Some(path);
         }
+        if i + 1 == frame_count || last_report.elapsed() >= Duration::from_millis(100) {
+            writing_progress(i + 1);
+            last_report = Instant::now();
+        }
     }
-    sheets.flush(&root)?;
+    progress(Progress::Finish);
+    let sheets = if let Some(mut sheets) = sheets {
+        sheets.flush(&root)?;
+        sheets.pages
+    } else {
+        Vec::new()
+    };
     let json = serde_json::json!({
         "schema_version": 1,
         "source": {"filename": media::file_name(&media.path), "container_time_origin_us": media.origin,
@@ -508,7 +691,7 @@ pub fn export(
         "selection": {"mode": options.mode.label(), "frame_count": frame_count, "requested_start_us": options.start,
                       "requested_end_us": options.end, "sample_interval_us": options.interval(), "ocr_languages": options.ocr},
         "export_request": request,
-        "sheets": sheets.pages, "shots": shots, "frames": frames,
+        "sheets": sheets, "sheet_frames": options.sheets.then_some(options.sheet_frames), "shots": shots, "frames": frames,
     });
     fs::write(
         root.join("timeline.json"),
@@ -524,7 +707,7 @@ pub fn export(
         fs::write(root.join("OCR.md"), text_index)?;
         guide.push_str("画面识别结果见 [OCR.md](OCR.md) 与 frames[].ocr_text。\n\n");
     }
-    for page in &sheets.pages {
+    for page in &sheets {
         guide.push_str(&format!("- [{page}]({page})\n"));
     }
     fs::write(root.join("READ_FOR_CODEX.md"), guide)?;
@@ -645,6 +828,84 @@ mod tests {
         let (frames, shots) = select(&media, &analysis, &options).unwrap();
         assert!(shots.is_empty());
         assert_eq!((frames[0].frame, frames[0].time_us), (5, 400_000));
+    }
+
+    #[test]
+    fn export_progress_advances_through_phases_before_publication() {
+        let phases = [
+            Progress::Index {
+                time: 0,
+                duration: 5,
+            },
+            Progress::Index {
+                time: 6,
+                duration: 5,
+            },
+            Progress::Decode { done: 0, total: 10 },
+            Progress::Decode {
+                done: 10,
+                total: 10,
+            },
+            Progress::Write {
+                done: 0,
+                total: 10,
+                ocr: true,
+            },
+            Progress::Write {
+                done: 10,
+                total: 10,
+                ocr: true,
+            },
+            Progress::Finish,
+        ];
+        let fractions = phases.map(|phase| phase.fraction().unwrap());
+        assert!(fractions.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(fractions[6], 0.99);
+        assert!(
+            Progress::Index {
+                time: 0,
+                duration: 0
+            }
+            .fraction()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn puts_two_frames_in_each_sheet_and_keeps_the_short_last_page() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir(root.join("sheets"))?;
+        let input = root.join("frame.png");
+        let (mut media, analysis) = fixture();
+        (media.width, media.height) = (1920, 1080);
+        let layout = SheetLayout::new(&media, 2);
+        assert_eq!(layout.picture, (1536, 864));
+        let legacy = SheetLayout::new(&media, DEFAULT_SHEET_FRAMES);
+        assert_eq!(
+            (legacy.cell, legacy.columns, legacy.extension),
+            ((320, 213), 4, "jpg")
+        );
+        RgbImage::from_pixel(32, 18, Rgb([255, 255, 255])).save(&input)?;
+        let mut sheets = Sheets::new(layout);
+        let (mut frames, _) = select(&media, &analysis, &Options::default())?;
+        for frame in frames.iter_mut().take(3) {
+            sheets.add(root, frame, &input)?;
+        }
+        sheets.flush(root)?;
+        assert_eq!(sheets.pages.len(), 2);
+        assert_eq!(
+            image::image_dimensions(root.join(&sheets.pages[0]))?,
+            (1536, 1776)
+        );
+        assert_eq!(
+            image::image_dimensions(root.join(&sheets.pages[1]))?,
+            (1536, 888)
+        );
+        let second = frames[1].sheet.as_ref().unwrap();
+        assert_eq!((second.row, second.column), (2, 1));
+        assert_eq!(frames[2].sheet.as_ref().unwrap().path, sheets.pages[1]);
+        Ok(())
     }
 
     #[test]
